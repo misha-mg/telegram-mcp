@@ -52,12 +52,44 @@ export async function sendLocalFile(
   entity: unknown,
   params: { file: string; caption?: string; forceDocument?: boolean },
 ): Promise<{ id: unknown }> {
+  const video = params.forceDocument ? undefined : await probeVideo(params.file);
   return client.sendFile(entity as Api.TypeEntityLike, {
     file: params.file,
     caption: params.caption,
     forceDocument: params.forceDocument ?? false,
     workers: 4,
+    // Without DocumentAttributeVideo Telegram shows a video as a square: send its real size and length.
+    ...(video
+      ? {
+          supportsStreaming: true,
+          attributes: [
+            new Api.DocumentAttributeVideo({ w: video.w, h: video.h, duration: video.duration, supportsStreaming: true }),
+          ],
+        }
+      : {}),
   });
+}
+
+/** Width, height and duration of a video file via ffprobe; undefined for non-videos or when ffprobe is missing. */
+export async function probeVideo(file: string): Promise<{ w: number; h: number; duration: number } | undefined> {
+  if (!/\.(mp4|mov|m4v|webm|mkv)$/i.test(file)) return undefined;
+  try {
+    const { execFile } = await import("node:child_process");
+    const out: string = await new Promise((resolve, reject) =>
+      execFile(
+        "ffprobe",
+        ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:stream_side_data=rotation:format=duration", "-of", "json", file],
+        (err, stdout) => (err ? reject(err) : resolve(stdout)),
+      ),
+    );
+    const j = JSON.parse(out) as { streams?: { width?: number; height?: number; side_data_list?: { rotation?: number }[] }[]; format?: { duration?: string } };
+    const s = j.streams?.[0];
+    if (!s?.width || !s?.height) return undefined;
+    const rot = Math.abs(s.side_data_list?.find((d) => d.rotation !== undefined)?.rotation ?? 0) % 180 === 90;
+    return { w: rot ? s.height : s.width, h: rot ? s.width : s.height, duration: Math.max(0, Number(j.format?.duration ?? 0)) };
+  } catch {
+    return undefined;
+  }
 }
 
 /** Downloads a message's media into memory. Returns undefined when the message has none. */
